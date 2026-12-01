@@ -15,6 +15,23 @@ from .apple import REGIONS
 log = logging.getLogger(__name__)
 
 
+# How often to check at each time of day, built from three weeks of real
+# restock records near Jersey City (Nov 2026): most restocks show up between
+# 09:15 and 09:45, a second trickle follows until about 11:00, and the rest of
+# the day sees only the odd one. Stock usually lasts 20-90 minutes, but about
+# 1 in 10 batches is gone within 10 minutes. With 25 requests per rolling hour
+# to spend, checking every minute from 09:00 used the budget up by about 09:26
+# and left the monitor blind until 10:00, right through the busiest half hour.
+# This spends it where restocks happen and never exceeds 24 in any hour.
+SMART_SCHEDULE: list[tuple[int, int, float]] = [
+    (0, 9 * 60 + 15, 300),
+    (9 * 60 + 15, 9 * 60 + 45, 100),
+    (9 * 60 + 45, 10 * 60 + 15, 300),
+    (10 * 60 + 15, 11 * 60, 180),
+    (11 * 60, 24 * 60, 300),
+]
+
+
 class ConfigError(Exception):
     pass
 
@@ -44,6 +61,10 @@ class Config:
     # Daily monitoring window in local time as (start, end) minutes after midnight;
     # None means around the clock.
     active_hours: tuple[int, int] | None = None
+    # Per-time-of-day intervals as (start, end, seconds), minutes after midnight.
+    # None means `interval` all day; `smart` marks the built-in SMART_SCHEDULE.
+    schedule: list[tuple[int, int, float]] | None = None
+    smart: bool = False
     # Self-imposed cap on requests in any rolling hour; Apple blocks at about 30.
     max_per_hour: int = 25
     # Push a warning once checks have been failing for this long (0 = never).
@@ -109,6 +130,7 @@ def from_dict(data: dict, base_dir: Path = Path(".")) -> Config:
         raise ConfigError("[monitor] max_requests_per_hour must be at least 1")
 
     active_hours = _parse_active_hours(monitor.get("active_hours"))
+    schedule = parse_schedule(monitor.get("schedule"))
 
     state_file = Path(monitor.get("state_file", "state.json"))
     if not state_file.is_absolute():
@@ -132,6 +154,8 @@ def from_dict(data: dict, base_dir: Path = Path(".")) -> Config:
         notify_sold_out=bool(monitor.get("notify_sold_out", False)),
         remind_minutes=float(monitor.get("remind_minutes", 0)),
         active_hours=active_hours,
+        schedule=schedule,
+        smart=schedule is SMART_SCHEDULE,
         max_per_hour=max_per_hour,
         alert_after_minutes=float(monitor.get("alert_after_minutes", 45)),
         state_file=state_file,
@@ -180,8 +204,33 @@ def format_active_hours(hours: tuple[int, int] | None) -> list[str] | None:
     return [f"{m // 60:02d}:{m % 60:02d}" for m in hours]
 
 
-def save_monitor_settings(path: Path, interval: float, active_hours: tuple[int, int] | None) -> None:
-    """Rewrite interval_seconds and active_hours in [monitor], keeping every other line."""
+def parse_schedule(raw) -> list[tuple[int, int, float]] | None:
+    """`"smart"`, or a list of ["HH:MM", "HH:MM", seconds] bands; None/empty for a flat interval."""
+    if not raw:
+        return None
+    if raw == "smart":
+        return SMART_SCHEDULE
+    if not isinstance(raw, list):
+        raise ConfigError('[monitor] schedule must be "smart" or a list like [["09:15", "09:45", 100]]')
+    bands = []
+    for band in raw:
+        if not (isinstance(band, list) and len(band) == 3):
+            raise ConfigError(f'[monitor] schedule entry {band!r} should look like ["09:15", "09:45", 100]')
+        start, end = _parse_active_hours(band[:2])
+        if start >= end:
+            raise ConfigError(f"[monitor] schedule entry {band!r}: start must be before end on the same day")
+        bands.append((start, end, check_interval(band[2])))
+    bands.sort()
+    for (_, end, _), (start, _, _) in zip(bands, bands[1:]):
+        if start < end:
+            raise ConfigError("[monitor] schedule entries overlap")
+    return bands
+
+
+def save_monitor_settings(
+    path: Path, interval: float, active_hours: tuple[int, int] | None, smart: bool | None = None
+) -> None:
+    """Rewrite interval_seconds, active_hours (and the schedule, unless smart is None) in [monitor]."""
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
     values = {
         "interval_seconds": f"interval_seconds = {int(interval)}\n",
@@ -191,6 +240,9 @@ def save_monitor_settings(path: Path, interval: float, active_hours: tuple[int, 
             else None
         ),
     }
+    if smart is not None:
+        # Picking a fixed interval on the dashboard drops any schedule, custom ones included.
+        values["schedule"] = 'schedule = "smart"\n' if smart else None
 
     try:
         start = next(i for i, line in enumerate(lines) if line.strip() == "[monitor]")

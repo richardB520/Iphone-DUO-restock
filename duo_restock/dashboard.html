@@ -83,11 +83,12 @@
     <div class="setting">
       <span class="label">查询间隔</span>
       <div class="seg" id="interval-seg">
+        <button data-smart="1">按补货规律（推荐）</button>
         <button data-sec="30">30 秒</button>
         <button data-sec="60">1 分钟</button>
         <button data-sec="90">1.5 分钟</button>
         <button data-sec="120">2 分钟</button>
-        <button data-sec="180">3 分钟（推荐）</button>
+        <button data-sec="180">3 分钟</button>
         <button data-sec="300">5 分钟</button>
         <button data-sec="600">10 分钟</button>
       </div>
@@ -255,7 +256,7 @@ async function saveSettings(change) {
 }
 
 document.querySelectorAll("#interval-seg button").forEach((b) => {
-  b.onclick = () => saveSettings({ interval_seconds: Number(b.dataset.sec) });
+  b.onclick = () => saveSettings(b.dataset.smart ? { smart: true } : { interval_seconds: Number(b.dataset.sec), smart: false });
 });
 $("allday").onchange = () => { hoursDirty = true; $("hours-range").style.opacity = $("allday").checked ? 0.4 : 1; };
 $("start").onchange = $("end").onchange = () => { hoursDirty = true; };
@@ -283,19 +284,33 @@ function fillHours(select, from, to, current) {
   select.value = current;
 }
 
-function renderSettings(cfg, budget) {
-  settings = cfg;
+function renderSettings(cfg, budget, s) {
+  settings = { interval_seconds: cfg.interval_seconds, active_hours: cfg.active_hours };
+  const scheduled = cfg.smart || cfg.custom_schedule;
   document.querySelectorAll("#interval-seg button").forEach((b) => {
-    b.classList.toggle("on", Number(b.dataset.sec) === cfg.interval_seconds);
+    b.classList.toggle("on", b.dataset.smart ? cfg.smart : !scheduled && Number(b.dataset.sec) === cfg.interval_seconds);
   });
+  const every = (sec) => sec < 120 ? `${sec} 秒` : `${+(sec / 60).toFixed(1)} 分钟`;
+  const used = `本小时已查 ${budget.used} / ${budget.limit} 次。`;
+  if (scheduled) {
+    $("interval-hint").className = "meta";
+    $("interval-hint").textContent = used +
+      (s.band ? `现在是 ${s.band} 时段，每 ${every(s.interval_now)}查一次。` : `现在每 ${every(s.interval_now)}查一次。`) +
+      (cfg.smart ? "9:15–9:45 放货最集中，每 100 秒查一次；10:15–11:00 每 3 分钟；其他时间每 5 分钟。一小时最多 24 次，不会被拦，也不会在放货时把额度用光" : "按 config.toml 里自定义的 schedule 查询");
+    return renderHours(cfg);
+  }
+  $("interval-hint").className = "hint";
   const perHour = Math.floor(3600 / cfg.interval_seconds);
   const preset = [30, 60, 90, 120, 180, 300, 600].includes(cfg.interval_seconds);
   $("interval-hint").textContent =
-    (preset ? "" : `当前：${cfg.interval_seconds} 秒。`) +
-    `本小时已查 ${budget.used} / ${budget.limit} 次。` +
+    (preset ? "" : `当前：${cfg.interval_seconds} 秒。`) + used +
     (perHour > budget.limit
-      ? `这个间隔约 ${Math.round(budget.limit * cfg.interval_seconds / 60)} 分钟就会用完一小时的额度，之后程序会自动等额度恢复，避免被 Apple 拦截`
+      ? `这个间隔约 ${Math.round(budget.limit * cfg.interval_seconds / 60)} 分钟就会用完一小时的额度，之后要等额度恢复才能再查。如果正好赶上放货时段，就会错过补货`
       : "");
+  renderHours(cfg);
+}
+
+function renderHours(cfg) {
   if (!hoursDirty) {
     const hours = cfg.active_hours;
     $("allday").checked = !hours;
@@ -306,7 +321,7 @@ function renderSettings(cfg, budget) {
 }
 
 function render(s) {
-  if (s.settings) renderSettings(s.settings, s.budget);
+  if (s.settings) renderSettings(s.settings, s.budget, s);
   if (s.watch) renderWatch(s.watch);
   paused = s.paused;
   $("pause-btn").textContent = paused ? "继续监控" : "暂停监控";

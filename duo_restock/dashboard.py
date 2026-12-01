@@ -67,7 +67,10 @@ def serve(monitor, host: str, port: int) -> ThreadingHTTPServer:
         def _settings(self, body: dict) -> dict:
             interval = config.check_interval(body["interval_seconds"])
             active_hours = config.parse_active_hours(body.get("active_hours"))
-            return {"outcome": monitor.update_settings(interval, active_hours)}
+            smart = body.get("smart")
+            if smart is not None and not isinstance(smart, bool):
+                raise TypeError
+            return {"outcome": monitor.update_settings(interval, active_hours, smart)}
 
         def _watch(self, body: dict) -> dict:
             location = str(body["location"]).strip()

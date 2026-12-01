@@ -26,6 +26,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("install-autostart", help="macOS：登录后自动启动监控，意外退出自动重启")
     sub.add_parser("uninstall-autostart", help="macOS：取消自动启动")
     sub.add_parser("check", help="只检查一次并打印结果")
+    sub.add_parser("stats", help="分析补货记录：几点放货、货能留多久、哪些店和型号")
     sub.add_parser("test-notify", help="向所有已配置的通知渠道发送一条测试消息")
     sub.add_parser("url", help="打印实际请求的 Apple 接口地址，方便在浏览器里排查")
     models = sub.add_parser("models", help="列出内置的 iPhone Duo 型号号码")
@@ -54,6 +55,11 @@ def main(argv: list[str] | None = None) -> int:
     except config.ConfigError as e:
         print(f"配置错误: {e}", file=sys.stderr)
         return 2
+
+    if args.command == "stats":
+        from . import stats
+
+        return stats.report(cfg.state_file.with_name("history.jsonl"))
 
     if args.command == "install-autostart":
         return autostart.install(Path(args.config))

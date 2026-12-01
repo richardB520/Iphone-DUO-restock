@@ -236,6 +236,15 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(config.ConfigError, msg=bad):
                 config.from_dict({**base, "monitor": {"active_hours": bad}})
 
+    def test_schedule_validation(self):
+        base = {"apple": {"location": "1"}, "products": [{"part": "X"}]}
+        self.assertTrue(config.from_dict({**base, "monitor": {"schedule": "smart"}}).smart)
+        custom = config.from_dict({**base, "monitor": {"schedule": [["09:00", "10:00", 60]]}})
+        self.assertEqual((custom.schedule, custom.smart), ([(540, 600, 60.0)], False))
+        for bad in ("fast", [["10:00", "09:00", 60]], [["09:00", "10:00", 5]], [["09:00", "10:00", 60], ["09:30", "11:00", 60]]):
+            with self.assertRaises(config.ConfigError, msg=bad):
+                config.from_dict({**base, "monitor": {"schedule": bad}})
+
     def test_rejects_too_fast_interval(self):
         with self.assertRaises(config.ConfigError):
             config.from_dict(
@@ -496,6 +505,96 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 2)
         self.assertIn("恢复", self.sent[1].title)
 
+    def simulate_day(self, jitter):
+        """Run the real loop from 09:00 to 18:00 with the smart schedule; return check times."""
+        from datetime import datetime
+
+        # A fresh folder each time: the saved request count would carry over otherwise.
+        folder = tempfile.mkdtemp(dir=self.tmp.name)
+        m = Monitor(
+            make_config(folder, active_hours=["09:00", "18:00"], schedule="smart", jitter_seconds=jitter),
+            checker=lambda session, **kw: apple.parse(payload_with(False), kw["parts"]),
+            sender=lambda channels, msg: None,
+            clock=lambda: self.now,
+        )
+        self.now = datetime(2026, 11, 21, 8, 59).timestamp()
+        end = datetime(2026, 11, 21, 18, 0).timestamp()
+        checks, held = [], False
+        while self.now < end:
+            before = m.snapshot()["checks"]
+            wait = m.step()
+            if m.snapshot()["checks"] > before:
+                checks.append(self.now)
+            held = held or m.snapshot()["budget_until"] is not None
+            self.now += max(wait, 1)
+        return checks, held
+
+    def test_smart_schedule_never_runs_out_of_budget(self):
+        from datetime import datetime
+
+        at = lambda h, mi: datetime(2026, 11, 21, h, mi).timestamp()
+        for jitter in (0, 15):
+            checks, held = self.simulate_day(jitter)
+            self.assertFalse(held, "the hourly budget should never hold a check back")
+            busiest = max(sum(1 for t in checks if s <= t < s + 3600) for s in checks)
+            self.assertLessEqual(busiest, 24)
+            gaps = [(a, b - a) for a, b in zip(checks, checks[1:])]
+            # The busiest half hour is covered every ~100 s ...
+            self.assertLessEqual(max(g for a, g in gaps if at(9, 15) <= a < at(9, 45)), 100 + jitter + 1)
+            # ... the 09:15 switch happens right away, not after a leftover 5-minute wait ...
+            self.assertTrue(any(at(9, 15) <= t < at(9, 16) for t in checks))
+            # ... and no stretch of the day is ever left unwatched for more than ~5 minutes.
+            self.assertLessEqual(max(g for _, g in gaps), 300 + jitter + 1)
+
+    def test_old_fixed_minute_schedule_went_blind_in_the_peak(self):
+        """Documents why the smart schedule exists: 60 s from 09:00 spends the budget by ~09:26."""
+        from datetime import datetime
+
+        m = self.monitor(
+            lambda session, **kw: apple.parse(payload_with(False), kw["parts"]),
+            active_hours=["09:00", "18:00"],
+            interval_seconds=60,
+            jitter_seconds=0,
+        )
+        self.now = datetime(2026, 11, 21, 9, 0).timestamp()
+        checks = []
+        while self.now < datetime(2026, 11, 21, 10, 5).timestamp():
+            before = m.snapshot()["checks"]
+            wait = m.step()
+            if m.snapshot()["checks"] > before:
+                checks.append(self.now)
+            self.now += max(wait, 1)
+        longest = max(b - a for a, b in zip(checks, checks[1:]))
+        self.assertGreater(longest, 30 * 60)
+
+    def test_schedule_picks_interval_by_time_of_day(self):
+        from datetime import datetime
+
+        m = self.monitor(FakeApple(), schedule="smart")
+        at = lambda h, mi: datetime(2026, 11, 21, h, mi).timestamp()
+        self.assertEqual(m.interval_at(at(9, 0)), 300)
+        self.assertEqual(m.interval_at(at(9, 30)), 100)
+        self.assertEqual(m.interval_at(at(10, 30)), 180)
+        self.assertEqual(m.interval_at(at(23, 59)), 300)
+        self.now = at(9, 20)
+        snap = m.snapshot()
+        self.assertEqual((snap["band"], snap["interval_now"]), ("09:15–09:45", 100))
+        self.assertTrue(snap["settings"]["smart"])
+
+    def test_dashboard_can_switch_smart_schedule_on_and_off(self):
+        import shutil
+
+        path = Path(self.tmp.name) / "config.toml"
+        shutil.copy(Path(__file__).parent.parent / "config.example.toml", path)
+        m = Monitor(config.load(path), checker=FakeApple(), sender=lambda c, msg: None, clock=lambda: self.now)
+        m.update_settings(180, None, smart=False)
+        self.assertNotIn('schedule = "smart"', path.read_text())
+        self.assertIsNone(config.load(path).schedule)
+        m.update_settings(180, None, smart=True)
+        self.assertTrue(config.load(path).smart)
+        m.update_settings(120, None)  # an hours/interval save leaves the schedule alone
+        self.assertTrue(config.load(path).smart)
+
     def test_block_cooldowns_then_error_backoff(self):
         m = self.monitor(FakeApple())
         m.blocks = 1
@@ -578,7 +677,10 @@ class DashboardTests(unittest.TestCase):
     def test_settings_change_applies_live_and_is_saved(self):
         code, status = self.post({"interval_seconds": 300, "active_hours": ["06:00", "24:00"]})
         self.assertEqual(code, 200)
-        self.assertEqual(status["settings"], {"interval_seconds": 300, "active_hours": ["06:00", "24:00"]})
+        self.assertEqual(
+            status["settings"],
+            {"interval_seconds": 300, "active_hours": ["06:00", "24:00"], "smart": False, "custom_schedule": False},
+        )
         self.assertIn("active_now", status["outcome"])
         self.assertEqual((self.monitor.cfg.interval, self.monitor.cfg.active_hours), (300, (360, 1440)))
         saved = config.load(self.monitor.cfg.source)
@@ -652,6 +754,33 @@ class DashboardTests(unittest.TestCase):
     def test_rejects_form_posts_from_other_sites(self):
         code, _ = self.post(b"interval_seconds=20", content_type="application/x-www-form-urlencoded")
         self.assertEqual(code, 415)
+
+
+class StatsTests(unittest.TestCase):
+    def test_summarize_counts_moments_not_rows(self):
+        from datetime import datetime
+
+        from duo_restock import stats
+
+        t = lambda d, h, mi, sec=0: datetime(2026, 11, d, h, mi, sec).timestamp()
+        events = [
+            {"kind": "in_stock", "time": t(21, 9, 32, 5), "store": "Fifth Avenue", "name": "512 NS"},
+            {"kind": "in_stock", "time": t(21, 9, 32, 5), "store": "SoHo", "name": "512 NS"},
+            {"kind": "sold_out", "time": t(21, 9, 40), "lasted": 475},
+            {"kind": "in_stock", "time": t(22, 9, 21), "store": "SoHo", "name": "1TB SW"},
+            {"kind": "sold_out", "time": t(22, 10, 0), "lasted": 2340},
+        ]
+        s = stats.summarize(events)
+        self.assertEqual((s["rows"], s["moments"], s["days"]), (3, 2, 2))
+        self.assertEqual(s["by_quarter_hour"], [("09:15", 1), ("09:30", 1)])
+        self.assertEqual((s["lasted_under_10min"], s["lasted_count"]), (1, 2))
+        self.assertEqual(s["stores"][0], ("SoHo", 2))
+
+    def test_report_handles_missing_file(self):
+        from duo_restock import stats
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(stats.report(Path(tmp) / "history.jsonl"), 0)
 
 
 class StartupTests(unittest.TestCase):

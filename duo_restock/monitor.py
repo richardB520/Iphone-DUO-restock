@@ -13,7 +13,7 @@ from dataclasses import asdict
 from typing import Callable
 
 from . import apple, catalog, notifiers
-from .config import Config, Product, format_active_hours, save_monitor_settings, save_watch
+from .config import SMART_SCHEDULE, Config, Product, format_active_hours, save_monitor_settings, save_watch
 
 log = logging.getLogger(__name__)
 
@@ -226,22 +226,36 @@ class Monitor:
             opens += timedelta(days=1)
         return (opens - now).total_seconds()
 
+    def band_at(self, at: float | None = None) -> tuple[int, int, float] | None:
+        """The schedule band covering this moment, if a schedule is set and one does."""
+        if not self.cfg.schedule:
+            return None
+        t = datetime.fromtimestamp(self.clock() if at is None else at)
+        minute = t.hour * 60 + t.minute
+        return next((b for b in self.cfg.schedule if b[0] <= minute < b[1]), None)
+
+    def interval_at(self, at: float | None = None) -> float:
+        band = self.band_at(at)
+        return band[2] if band else self.cfg.interval
+
     def next_delay(self) -> float:
         if self.blocks:
             cooldown = BLOCK_COOLDOWNS[min(self.blocks, len(BLOCK_COOLDOWNS)) - 1]
             return min(cooldown, self.cfg.max_backoff)
         if self.failures:
-            return min(self.cfg.interval * (2 ** self.failures), self.cfg.max_backoff)
-        return self.cfg.interval + random.uniform(0, self.cfg.jitter)
+            return min(self.interval_at() * (2 ** self.failures), self.cfg.max_backoff)
+        return self.interval_at() + random.uniform(0, self.cfg.jitter)
 
     def run(self, stop: threading.Event | None = None) -> None:
         self.stop_event = stop = stop or threading.Event()
         log.info(
-            "monitoring %d product(s) in region %s near %s every ~%ds",
+            "monitoring %d product(s) in region %s near %s %s",
             len(self.cfg.products),
             self.cfg.region,
             self.cfg.store or self.cfg.location,
-            self.cfg.interval,
+            "on the smart schedule" if self.cfg.smart
+            else "on a custom schedule" if self.cfg.schedule
+            else f"every ~{self.cfg.interval:.0f}s",
         )
         while not stop.is_set():
             wait = self.step()
@@ -281,6 +295,11 @@ class Monitor:
         if self.paused:
             return 60
 
+        # When a faster band starts (09:15 under the smart schedule), don't sit
+        # out the slower interval the last check was timed with.
+        if self.next_due and now < self.next_due and not self.blocks and not self.failures:
+            if self.last_attempt is not None:
+                self.next_due = min(self.next_due, self.last_attempt + self.interval_at(now))
         if self.next_due and now < self.next_due:
             return min(self.next_due - now, 60)
 
@@ -359,19 +378,25 @@ class Monitor:
                     f"已经 {down:.0f} 分钟查不到库存：{e}。程序会继续自动重试，恢复后再通知你。",
                 )
 
-    def update_settings(self, interval: float, active_hours: tuple[int, int] | None) -> dict:
+    def update_settings(
+        self, interval: float, active_hours: tuple[int, int] | None, smart: bool | None = None
+    ) -> dict:
         """Apply new settings from the dashboard right away and save them to config.toml.
 
+        `smart` switches the built-in time-of-day schedule on or off; None leaves it.
         Returns whether monitoring is active now, and if not, when it resumes.
         """
         if self.cfg.source:
-            save_monitor_settings(self.cfg.source, interval, active_hours)
+            save_monitor_settings(self.cfg.source, interval, active_hours, smart)
         with self.lock:
             self.cfg.interval = interval
             self.cfg.active_hours = active_hours
+            if smart is not None:
+                self.cfg.schedule = SMART_SCHEDULE if smart else None
+                self.cfg.smart = smart
             # Re-time the next check from the last one, but never cut a block cooldown short.
             if not self.blocks and not self.failures and self.last_attempt is not None:
-                self.next_due = self.last_attempt + interval
+                self.next_due = self.last_attempt + self.interval_at()
             self.status["active_hours"] = _format_hours(active_hours)
             self.status["settings"] = _settings(self.cfg)
 
@@ -461,6 +486,9 @@ class Monitor:
         with self.lock:
             status = json.loads(json.dumps(self.status))
         status["watch"] = self.watch_info()
+        band = self.band_at()
+        status["interval_now"] = int(self.interval_at())
+        status["band"] = _format_hours(band[:2]) if band else None
         return status
 
 
@@ -471,4 +499,9 @@ def _format_hours(hours: tuple[int, int] | None) -> str | None:
 
 
 def _settings(cfg: Config) -> dict:
-    return {"interval_seconds": int(cfg.interval), "active_hours": format_active_hours(cfg.active_hours)}
+    return {
+        "interval_seconds": int(cfg.interval),
+        "active_hours": format_active_hours(cfg.active_hours),
+        "smart": cfg.smart,
+        "custom_schedule": bool(cfg.schedule) and not cfg.smart,
+    }

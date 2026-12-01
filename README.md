@@ -33,6 +33,24 @@ python3 -m duo_restock run           # 开始持续监控
 
 也可以先安装成命令：`pip install .`，之后直接用 `duo-restock run`。
 
+## 补货规律和查询节奏
+
+根据 2026 年 11 月在纽约/新泽西（邮编 07302 附近 12 家店）连续三周的补货记录：
+
+- **放货时间**：大多数日子第一批货出现在 **9:15 到 9:45**，之后到 11:00 前还有零星补货，下午偶尔有一两次。
+- **能留多久**：一批货的中位数大约 **45 分钟**，但大约每 10 批里有 1 批不到 10 分钟就没了。
+- **门店和型号**：12 家店都放过货，没有哪家明显更多；512GB 出现得最多，1TB 少很多。
+
+原来「9 点开始每分钟查一次」的设置，每小时 25 次的额度到 **9:26 左右就用完了**，之后到 10:00 完全看不到库存，正好错过放货最集中的半小时。
+
+现在默认使用 `schedule = "smart"`：9:15–9:45 每 100 秒查一次，10:15–11:00 每 3 分钟，其余时间每 5 分钟。任何一小时最多 24 次，不会被拦，全天也没有超过 5 分钟的空档。在看板上点「按补货规律（推荐）」即可切换。
+
+想用你自己的记录重新分析，运行：
+
+```bash
+python3 -m duo_restock stats
+```
+
 ## 选择型号
 
 程序已经内置了 iPhone Duo 在各地区的型号号码，在 `config.toml` 里写容量和颜色就行：
@@ -57,6 +75,7 @@ color = "nightsky"     # nightsky（Night Sky）/ starwhite（Star White）
 | `apple.location` | 美国填邮编，例如 `10001`；中国大陆填「省 市 区」，例如 `上海 上海 黄浦区` |
 | `apple.store` | 也可以只查一家门店，填门店编号，例如 `R095` |
 | `apple.store_filter` | 只关心哪些门店，例如 `["R095", "R227"]` |
+| `monitor.schedule` | 按时段调整查询频率。`"smart"` 是根据补货记录定的推荐节奏；也可以写成 `[["09:00", "10:00", 120], ...]` 自定义；不写就用固定间隔 |
 | `monitor.interval_seconds` | 检查间隔，默认 180 秒。每轮所有型号合成一个请求。Apple 每个 IP 每小时大约只放行 30 次，低于 150 秒会周期性被拦 |
 | `monitor.active_hours` | 每天只在这个时间段监控，例如 `["05:00", "10:00"]`（电脑本地时间），其余时间不发请求；不写就是全天 |
 | `monitor.max_requests_per_hour` | 任意一小时内最多查询多少次，默认 25。间隔设得很短时，额度用完后程序会自动等待 |
@@ -80,6 +99,7 @@ color = "nightsky"     # nightsky（Night Sky）/ starwhite（Star White）
 | `python3 -m duo_restock run` | 持续监控，同时启动看板（加 `--no-dashboard` 就不启动看板） |
 | `python3 -m duo_restock check` | 只检查一次，把结果打印出来，不推送 |
 | `python3 -m duo_restock test-notify` | 给所有已启用的渠道发一条测试消息 |
+| `python3 -m duo_restock stats` | 分析补货记录：几点放货、货能留多久、哪些店和型号 |
 | `python3 -m duo_restock install-autostart` | macOS：登录后自动启动监控（`uninstall-autostart` 取消） |
 | `python3 -m duo_restock models` | 列出内置的 iPhone Duo 型号号码（可以加地区，例如 `models cn`） |
 | `python3 -m duo_restock url` | 打印实际请求的 Apple 接口地址，可以贴到浏览器里排查问题 |
