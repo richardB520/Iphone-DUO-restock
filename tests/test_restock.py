@@ -679,7 +679,8 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(
             status["settings"],
-            {"interval_seconds": 300, "active_hours": ["06:00", "24:00"], "smart": False, "custom_schedule": False},
+            # The example config uses the smart schedule; a save without "smart" leaves it on.
+            {"interval_seconds": 300, "active_hours": ["06:00", "24:00"], "smart": True, "custom_schedule": False},
         )
         self.assertIn("active_now", status["outcome"])
         self.assertEqual((self.monitor.cfg.interval, self.monitor.cfg.active_hours), (300, (360, 1440)))
