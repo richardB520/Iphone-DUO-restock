@@ -10,6 +10,8 @@ location = "10001"
 store = ""
 # 只关心这些门店（留空 = 接口返回的所有附近门店）
 store_filter = []
+# 不要的门店（太远等），例如 ["R755", "R612", "R152"]；也可以在看板上取消勾选
+exclude_stores = []
 
 # 想监控的型号，可以写多个。
 # capacity: 256gb / 512gb / 1tb / 2tb；color: nightsky（Night Sky）/ starwhite（Star White）

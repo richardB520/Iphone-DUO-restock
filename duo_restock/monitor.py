@@ -58,6 +58,8 @@ class Monitor:
         self.trouble_since: float | None = None
         self.alerted = False
         self.history_file = cfg.state_file.with_name("history.jsonl")
+        # store number -> name, for every store Apple has listed, excluded ones included
+        self.known_stores: dict[str, str] = dict(self.state.get("_stores", {}))
         self.status: dict = {
             "region": cfg.region,
             "location": cfg.store or cfg.location,
@@ -110,6 +112,7 @@ class Monitor:
 
     def _save_state(self) -> None:
         self.state["_requests"] = list(self.requests)
+        self.state["_stores"] = self.known_stores
         tmp = self.cfg.state_file.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.state, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(self.cfg.state_file)
@@ -127,8 +130,13 @@ class Monitor:
             location=self.cfg.location,
             store=self.cfg.store,
         )
+        for a in result.pickup:
+            self.known_stores[a.store_number] = a.store_name
         pickup = [
-            a for a in result.pickup if not self.cfg.store_filter or a.store_number in self.cfg.store_filter
+            a
+            for a in result.pickup
+            if (not self.cfg.store_filter or a.store_number in self.cfg.store_filter)
+            and a.store_number not in self.cfg.exclude_stores
         ]
 
         events = self._diff_pickup(pickup, now)
@@ -446,13 +454,23 @@ class Monitor:
         )
         return self.sender(self.cfg.notify, msg) or {}
 
-    def update_watch(self, location: str, products: list[Product], bark_url: str | None) -> None:
-        """Change what is watched (and optionally the Bark address) and save it."""
+    def update_watch(
+        self,
+        location: str,
+        products: list[Product],
+        bark_url: str | None,
+        exclude_stores: list[str] | None = None,
+    ) -> None:
+        """Change what is watched (and optionally the Bark address and excluded stores) and save it."""
         if self.cfg.source:
-            save_watch(self.cfg.source, location, products, bark_url)
+            save_watch(self.cfg.source, location, products, bark_url, exclude_stores)
         with self.lock:
             self.cfg.location = location
             self.cfg.products = products
+            if exclude_stores is not None:
+                self.cfg.exclude_stores = exclude_stores
+                # Drop them from the table now rather than at the next check.
+                self.status["pickup"] = [p for p in self.status["pickup"] if p["store_number"] not in exclude_stores]
             if bark_url is not None:
                 self.cfg.notify = {**self.cfg.notify, "bark": {**self.cfg.notify.get("bark", {}), "url": bark_url}}
             self.status["location"] = self.cfg.store or location
@@ -480,6 +498,10 @@ class Monitor:
             # Never send the Bark key itself to the page.
             "bark": f"已设置（…{bark[-4:]}）" if bark else "",
             "channels": sorted(self.cfg.notify),
+            "stores": [
+                {"number": number, "name": self.known_stores.get(number, number), "excluded": number in self.cfg.exclude_stores}
+                for number in sorted(set(self.known_stores) | set(self.cfg.exclude_stores), key=lambda n: self.known_stores.get(n, n))
+            ],
         }
 
     def snapshot(self) -> dict:

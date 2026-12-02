@@ -84,7 +84,10 @@ def serve(monitor, host: str, port: int) -> ThreadingHTTPServer:
                 bark = str(bark).strip()
                 if not bark.startswith("https://") or len(bark) > 300 or "\n" in bark:
                     raise config.ConfigError("Bark 地址应该以 https:// 开头，例如 https://api.day.app/你的key")
-            monitor.update_watch(location, products, bark)
+            exclude = body.get("exclude_stores")
+            if exclude is not None:
+                exclude = config.parse_store_numbers(exclude)
+            monitor.update_watch(location, products, bark, exclude)
             return {}
 
         def _pause(self, body: dict) -> dict:

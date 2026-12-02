@@ -74,6 +74,7 @@ color = "nightsky"     # nightsky（Night Sky）/ starwhite（Star White）
 | `apple.region` | 地区：`us` `cn` `hk` `hk-zh` `tw` `jp` `sg` `ca` `uk` `au` |
 | `apple.location` | 美国填邮编，例如 `10001`；中国大陆填「省 市 区」，例如 `上海 上海 黄浦区` |
 | `apple.store` | 也可以只查一家门店，填门店编号，例如 `R095` |
+| `apple.exclude_stores` | 不要的门店，例如 `["R755", "R612"]`，不再显示也不推送。也可以在看板「监控内容和推送」里取消勾选 |
 | `apple.store_filter` | 只关心哪些门店，例如 `["R095", "R227"]` |
 | `monitor.schedule` | 按时段调整查询频率。`"smart"` 是根据补货记录定的推荐节奏；也可以写成 `[["09:00", "10:00", 120], ...]` 自定义；不写就用固定间隔 |
 | `monitor.interval_seconds` | 检查间隔，默认 180 秒。每轮所有型号合成一个请求。Apple 每个 IP 每小时大约只放行 30 次，低于 150 秒会周期性被拦 |

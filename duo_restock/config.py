@@ -66,6 +66,8 @@ class Config:
     schedule: list[tuple[int, int, float]] | None = None
     smart: bool = False
     # Self-imposed cap on requests in any rolling hour; Apple blocks at about 30.
+    # Stores never to report, e.g. ones too far away.
+    exclude_stores: list[str] = field(default_factory=list)
     max_per_hour: int = 25
     # Push a warning once checks have been failing for this long (0 = never).
     alert_after_minutes: float = 45.0
@@ -147,6 +149,7 @@ def from_dict(data: dict, base_dir: Path = Path(".")) -> Config:
         location=location,
         store=store,
         store_filter=[str(s) for s in apple.get("store_filter", [])],
+        exclude_stores=parse_store_numbers(apple.get("exclude_stores", [])),
         products=products,
         interval=interval,
         jitter=float(monitor.get("jitter_seconds", 15)),
@@ -356,10 +359,24 @@ def _write(path: Path, lines: list[str]) -> None:
     tmp.replace(path)
 
 
-def save_watch(path: Path, location: str, products: list[Product], bark_url: str | None) -> None:
-    """Rewrite the location, the [[products]] entries and (if given) the Bark address."""
+def parse_store_numbers(raw) -> list[str]:
+    if not isinstance(raw, list) or not all(isinstance(s, str) and re.fullmatch(r"R\d{3,4}", s) for s in raw):
+        raise ConfigError('[apple] exclude_stores must be store numbers like ["R755", "R612"]')
+    return sorted(set(raw))
+
+
+def save_watch(
+    path: Path,
+    location: str,
+    products: list[Product],
+    bark_url: str | None,
+    exclude_stores: list[str] | None = None,
+) -> None:
+    """Rewrite the location, the [[products]] entries and (if given) the Bark address and excluded stores."""
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
     _set_key(lines, "[apple]", "location", _toml_str(location))
+    if exclude_stores is not None:
+        _set_key(lines, "[apple]", "exclude_stores", "[" + ", ".join(_toml_str(s) for s in exclude_stores) + "]")
 
     blocks = []
     for p in products:

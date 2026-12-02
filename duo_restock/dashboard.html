@@ -117,6 +117,11 @@
         <span class="meta" id="custom-note"></span>
       </div>
       <div class="setting">
+        <span class="label">门店</span>
+        <div class="checks" id="stores"></div>
+        <span class="meta">取消勾选的门店不再显示、不再推送</span>
+      </div>
+      <div class="setting">
         <span class="label">Bark 地址</span>
         <input type="url" id="bark" autocomplete="off">
         <span class="meta" id="channels"></span>
@@ -194,6 +199,9 @@ $("save-watch").onclick = async () => {
     .concat(watch.custom.map((c) => ({ part: c.part, name: c.name })));
   if (!products.length) return say("watch-msg", "hint", "至少选一个型号");
   const body = { location: $("location").value.trim(), products };
+  if (watch.stores.length) {
+    body.exclude_stores = [...document.querySelectorAll("#stores input")].filter((c) => !c.checked).map((c) => c.dataset.store);
+  }
   if ($("bark").value.trim()) body.bark_url = $("bark").value.trim();
   say("watch-msg", "meta", "保存中…");
   try {
@@ -208,12 +216,17 @@ $("save-watch").onclick = async () => {
 function renderWatch(w) {
   watch = w;
   const chosen = w.options.filter((o) => o.selected).length + w.custom.length;
-  $("watch-summary").textContent = `${w.store || w.location} · ${chosen} 个型号 · ${w.channels.length ? "推送：" + w.channels.join("、") : "未设置推送"}`;
+  const excluded = w.stores.filter((st) => st.excluded).length;
+  $("watch-summary").textContent = `${w.store || w.location} · ${chosen} 个型号${excluded ? ` · 排除 ${excluded} 家店` : ""} · ${w.channels.length ? "推送：" + w.channels.join("、") : "未设置推送"}`;
   if (watchDirty) return;
   $("location").value = w.location;
   $("store-note").textContent = w.store ? `配置里指定了门店 ${w.store}，只查这一家` : "";
   $("models").innerHTML = w.options.map((o) =>
     `<label><input type="checkbox" data-capacity="${esc(o.capacity)}" data-color="${esc(o.color)}" ${o.selected ? "checked" : ""}> ${esc(o.label)}</label>`).join("");
+  $("stores").innerHTML = w.stores.length
+    ? w.stores.map((st) =>
+        `<label><input type="checkbox" data-store="${esc(st.number)}" ${st.excluded ? "" : "checked"}> ${esc(st.name)}</label>`).join("")
+    : `<span class="meta">第一次查询后这里会列出附近门店</span>`;
   $("custom-note").textContent = w.custom.length ? "另有手动填写的型号：" + w.custom.map((c) => c.name).join("、") : "";
   $("bark").placeholder = w.bark ? `${w.bark}，留空则不修改` : "https://api.day.app/你的key";
   $("channels").textContent = "iPhone 上装 Bark App 后，复制它给的地址";

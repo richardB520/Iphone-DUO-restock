@@ -595,6 +595,15 @@ class MonitorTests(unittest.TestCase):
         m.update_settings(120, None)  # an hours/interval save leaves the schedule alone
         self.assertTrue(config.load(path).smart)
 
+    def test_excluded_stores_are_hidden_and_never_alert(self):
+        m = self.monitor(FakeApple(payload_with(True)))
+        m.cfg.exclude_stores = ["R095"]  # Fifth Avenue, the store that has stock
+        self.assertEqual(m.poll_once(), [])
+        self.assertEqual(self.sent, [])
+        self.assertEqual({p["store_number"] for p in m.snapshot()["pickup"]}, {"R227"})
+        stores = m.snapshot()["watch"]["stores"]
+        self.assertEqual([(s["name"], s["excluded"]) for s in stores], [("Fifth Avenue", True), ("SoHo", False)])
+
     def test_block_cooldowns_then_error_backoff(self):
         m = self.monitor(FakeApple())
         m.blocks = 1
@@ -733,6 +742,17 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual((saved.location, saved.parts), ("07302", ["MK1L4LL/A", "MK1J4LL/A"]))
         self.assertEqual(saved.notify["bark"]["url"], "https://api.day.app/SECRETKEY1234")
         self.assertIn("# 想监控的型号", self.monitor.cfg.source.read_text())
+
+    def test_exclude_stores_saved_and_applied(self):
+        ok = [{"capacity": "512gb", "color": "nightsky"}]
+        code, status = self.call("/api/watch", {"location": "07302", "products": ok, "exclude_stores": ["R755", "R612", "R152"]})
+        self.assertEqual(code, 200)
+        self.assertEqual(self.monitor.cfg.exclude_stores, ["R152", "R612", "R755"])
+        self.assertEqual(config.load(self.monitor.cfg.source).exclude_stores, ["R152", "R612", "R755"])
+        self.assertEqual([s["number"] for s in status["watch"]["stores"] if s["excluded"]], ["R152", "R612", "R755"])
+        self.assertEqual(self.call("/api/watch", {"location": "1", "products": ok, "exclude_stores": ["Fifth"]})[0], 400)
+        self.call("/api/watch", {"location": "07302", "products": ok, "exclude_stores": []})
+        self.assertEqual(config.load(self.monitor.cfg.source).exclude_stores, [])
 
     def test_watch_rejects_bad_input_without_saving(self):
         before = self.monitor.cfg.source.read_text()
